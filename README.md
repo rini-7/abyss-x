@@ -1,185 +1,162 @@
-# ABYSS-X: Runnable XAI Prototype
+# ABYSS-X
 
-This repository implements the three-stage ABYSS-X methodology:
+**Multi-Method Explanation Consensus for Trustworthy Underwater Vision–Language Predictions**
 
-1. **Predict:** run a frozen CLIP-style underwater VLM on a SUIM underwater image and candidate prompts.
-2. **Explain and combine:** generate a gradient-based CLIP attribution map, Attention Rollout, and SHAP explanation; normalize them and calculate the Consensus Trust Score (CTS).
-3. **Validate and flag:** compare the consensus explanation with a SUIM ground-truth object mask and run deletion faithfulness tests. Low-consensus or poorly localized cases are flagged `UNTRUSTED`.
+ABYSS-X is a research prototype that audits *why* a vision–language model (VLM) matches an underwater image to a text prompt. It runs three independent explainability methods, combines them into a consensus heatmap, and checks whether the explanations agree with each other, overlap annotated objects, and actually affect the model's score. These signals are combined into a **Consensus Trust Score (CTS)** and a TRUSTED / UNTRUSTED review flag.
 
-## Important AquaticCLIP note
+> Course project for **BCSE418L — Explainable Artificial Intelligence**, VIT Vellore (School of Computer Science and Engineering).
+> Author: **Rini Vaishnavi R S**
 
-The public AquaticCLIP repository is currently a research repository rather than a small pip-installable checkpoint. Its README says the environment was tested on Linux, the full training data are not public, and the public repository includes a training/inference notebook. Therefore this prototype includes a **working CLIP-compatible backend** using Hugging Face `openai/clip-vit-base-patch32`, plus an adapter point for the actual AquaticCLIP checkpoint. Do not describe the fallback CLIP model as AquaticCLIP in the paper. Use the fallback only to debug the XAI pipeline; replace it with the verified AquaticCLIP checkpoint before collecting final results.
+![Stage 1 and 2: prediction and explanation maps](docs/figures/stage1_stage2_predict_explain.png)
 
-## 1. VS Code and Python setup on a MacBook Pro M4 Pro
+---
 
-Install:
+## Why
 
-- VS Code: https://code.visualstudio.com/
-- Git: https://git-scm.com/download/mac
-- Python 3.11 or 3.12: https://www.python.org/downloads/macos/
+Underwater images suffer from scattering, low visibility and colour casts. A VLM such as CLIP can still return a high image–text similarity score, but that score says nothing about *which* visual evidence the model used. Individual saliency maps can disagree, and a plausible-looking heatmap may not influence the prediction at all. ABYSS-X puts several checks into a single pipeline.
 
-Open this folder in VS Code, then open **Terminal → New Terminal**.
+## Pipeline
+
+```
+SUIM image (.jpg) + candidate text prompts
+        │
+        ▼
+Frozen CLIP ViT-B/32 ── image–text logits ── top prompt = explanation target
+        │
+        ├── Grad-ECLIP-style gradient attribution
+        ├── ViT Attention Rollout
+        └── SHAP (perturbation-based)
+        │
+        ▼
+Resize + normalise maps → consensus heatmap  C = Normalize[(G + R + S) / 3]
+        │
+        ▼
+Agreement (top-k IoU) + SUIM mask localisation + deletion faithfulness
+        │
+        ▼
+Consensus Trust Score (CTS) → TRUSTED / UNTRUSTED
+```
+
+The Streamlit app shows these as three stages: **Predict → Explain → Validate**.
+
+## Metrics
+
+| Metric | Definition |
+|---|---|
+| Top-k saliency | Highest-valued k = 10% of pixels in each map (configurable) |
+| Agreement **A** | Mean pairwise IoU of the top-k masks: `[IoU(G,R) + IoU(G,S) + IoU(R,S)] / 3` |
+| Localisation **L** | `IoU(top-k(C), SUIM target mask)`, used only when a matching mask is given |
+| Deletion faithfulness **fᵢ** | `clip[(s_orig − s_masked) / (|s_orig| + ε), −1, 1]` per method |
+| Faithfulness **F** | `max(0, mean(f_Grad, f_Rollout, f_SHAP))` |
+| **CTS** | `0.50·A + 0.25·L + 0.25·F`, re-normalised if a component is missing |
+
+CTS ≥ threshold → **TRUSTED**; otherwise **UNTRUSTED** (needs manual review).
+
+> ⚠️ The CTS weights and threshold are heuristic design choices. **CTS is not a calibrated probability that the prediction is correct.** It is an experimental indicator of how much explanation evidence there is.
+
+## Example output
+
+![Stage 3: validation dashboard](docs/figures/stage3_validate.png)
+
+For a SUIM image with the prompt *"an underwater scene"* (CLIP logit 27.518):
+
+| Signal | Value |
+|---|---|
+| Agreement A | 0.128 |
+| SUIM localisation L | 0.102 |
+| Faithfulness F | 0.020 (Grad-ECLIP 0.134, Rollout −0.030, SHAP −0.043) |
+| **CTS** | **0.095** → UNTRUSTED |
+
+A negative deletion score means that masking that method's top pixels *raised* the CLIP score, so the explanation was not faithful in this test.
+
+## Repository structure
+
+```
+.
+├── streamlit_app.py           # UI: upload inputs, run pipeline, show maps and metrics
+├── abyss_x/
+│   ├── model.py               # Frozen CLIP inference and image–text scoring
+│   ├── grad_eclip.py          # Grad-ECLIP-style gradient explanation
+│   ├── attention_rollout.py   # ViT attention propagation
+│   ├── shap_explainer.py      # SHAP attribution
+│   ├── consensus.py           # Agreement, localisation, faithfulness, CTS
+│   ├── suim.py                # SUIM colour-mask decoding
+│   ├── uieb.py                # UIEB dataset helpers
+│   ├── utils.py               # Heatmap processing
+│   └── cli.py                 # Command-line entry point
+├── configs/
+│   └── debris_prompts.txt     # Candidate text prompts
+├── data/                      # Datasets go here (not committed, see data/README.md)
+├── docs/                      # Report, slides, literature table, figures
+├── IMPLEMENTATION_GUIDE.md
+├── source_findings.md
+└── requirements-macos.txt
+```
+
+## Getting started
+
+Tested on macOS with Apple Silicon (PyTorch uses MPS when available).
 
 ```bash
-cd /path/to/abyss_x_impl
-python3.11 -m venv .venv
+git clone https://github.com/<your-username>/abyss-x.git
+cd abyss-x
+
+python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
 pip install -r requirements-macos.txt
 ```
 
-In VS Code, install the **Python** extension from Microsoft and select `.venv/bin/python` using `Cmd+Shift+P → Python: Select Interpreter`.
-
-Check Apple Silicon acceleration:
-
-```bash
-python -c "import torch; print(torch.backends.mps.is_available())"
-```
-
-The first model download requires internet access. Hugging Face caches model files under `~/.cache/huggingface`.
-
-## 2. Download and arrange SUIM
-
-Download SUIM from the official University of Minnesota page:
-
-https://irvlab.cs.umn.edu/resources/suim-dataset
-
-The official page provides a Google Drive download. SUIM contains 1,525 paired training/validation images and masks, plus 110 paired test images and masks. After downloading and extracting the archive, arrange the folders like this:
-
-```text
-data/suim/train_val/images/
-data/suim/train_val/masks/
-data/suim/TEST/images/
-data/suim/TEST/masks/
-```
-
-The image and mask filenames should have the same stem. For example:
-
-```text
-data/suim/TEST/images/0001.jpg
-data/suim/TEST/masks/0001.png
-```
-
-SUIM masks are RGB-encoded. Black is background/waterbody; the other colors represent human divers, plants, wrecks, robots, reefs, fish, and sea-floor/rocks. The Streamlit app can evaluate all foreground pixels or one selected SUIM class.
-
-You can verify matching files from the project directory with:
-
-```bash
-python - <<'PY'
-from abyss_x.suim import load_suim_pairs
-pairs = load_suim_pairs("data/suim/TEST/images", "data/suim/TEST/masks")
-print(f"Matched SUIM test pairs: {len(pairs)}")
-print(pairs[:3])
-PY
-```
-
-## 3. Open the project in VS Code
-
-1. Download and install [VS Code](https://code.visualstudio.com/).
-2. Extract `ABYSS_X_implementation_streamlit.zip`.
-3. In VS Code, choose **File → Open Folder** and select the extracted `abyss_x_impl` folder.
-4. Open **Terminal → New Terminal**.
-5. Create and activate the virtual environment:
-
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements-macos.txt
-```
-
-6. Select the environment in VS Code with **Cmd+Shift+P → Python: Select Interpreter → `.venv/bin/python`**.
-7. Confirm that the project imports:
-
-```bash
-python -c "from abyss_x.suim import load_suim_pairs; print('ABYSS-X SUIM support is ready')"
-```
-
-## 4. Run the Streamlit research dashboard
-
-Start the dashboard from the same activated terminal:
+Download the SUIM dataset as described in [`data/README.md`](data/README.md), then run:
 
 ```bash
 streamlit run streamlit_app.py
 ```
 
-In the browser:
+In the app:
+1. Upload a SUIM `.jpg` image. You can also add its matching `.bmp` mask to get localisation.
+2. Enter candidate prompts, one per line, or use `configs/debris_prompts.txt`.
+3. Adjust the top-saliency fraction, the CTS threshold, the number of SHAP evaluations and the SUIM category.
 
-1. Upload one file from `data/suim/TEST/images/` as the SUIM image.
-2. Upload the matching file from `data/suim/TEST/masks/` as the RGB ground-truth mask.
-3. Select **All annotated foreground** initially. Later, select a class such as `FV: fish / vertebrate` when evaluating a class-specific image.
-4. Click **Run ABYSS-X analysis**.
+The CLIP weights (`openai/clip-vit-base-patch32`) download automatically from Hugging Face the first time you run it.
 
-The dashboard will show the model prediction, all three heatmaps, the consensus map, pairwise explanation agreement, SUIM localization IoU, deletion faithfulness, CTS, and the trust flag.
+> The image and its mask must be a matching pair (same file stem). An unrelated mask makes the localisation score meaningless.
 
-For reproducible batch processing rather than the browser dashboard:
+## Limitations
 
-```bash
-python -m abyss_x.cli run-suim \
-  --image-dir data/suim/TEST/images \
-  --mask-dir data/suim/TEST/masks \
-  --prompts-file configs/debris_prompts.txt \
-  --limit 10 \
-  --shap-evals 50 \
-  --category all \
-  --output outputs/suim_demo
-```
+- Uses standard CLIP ViT-B/32. Integrating AquaticCLIP, as originally proposed, is future work.
+- Patch-level maps are coarse (7×7). Upsampling does not add spatial detail.
+- Attention Rollout is not conditioned on the prompt.
+- Signed SHAP channels are aggregated, which can lose information.
+- Deletion uses black-pixel masking in a single step.
+- CTS weights and threshold have not been validated. Top-k IoU is sensitive to object size.
+- Results so far are single-image demonstrations, not a dataset-wide benchmark.
 
-Each sample directory contains the three method overlays, a consensus overlay, and `result.json`; the root output directory contains `summary.json`.
+## Roadmap
 
-## 5. Run a command-line smoke test
+- [ ] Dataset-wide SUIM evaluation and per-class localisation
+- [ ] Top-k sensitivity experiments (5 / 10 / 20 / 30%)
+- [ ] Deletion and insertion curves
+- [ ] Automatic image–mask pairing and batch evaluation
+- [ ] AquaticCLIP backend and comparison with the CLIP baseline
+- [ ] Threshold calibration against expert or task labels
 
-This uses the CLIP-compatible fallback backend to verify the pipeline. It is not the final AquaticCLIP experiment.
+## Documentation
 
-```bash
-python -m abyss_x.cli explain \
-  --image data/suim/TEST/images/0001.jpg \
-  --prompts "an underwater image containing marine debris" "an underwater underwater scene" \
-  --output outputs/smoke_test
-```
+- [Project report (PDF)](docs/ABYSS-X_Report.pdf)
+- [Slides (PDF)](docs/ABYSS-X_Slides.pdf)
+- [Literature summary table](docs/ABYSS-X_Literature_Summary_Table.docx)
 
-## 6. What each file does
+## Acknowledgements and references
 
-| File | Purpose |
-|---|---|
-| `abyss_x/model.py` | Frozen CLIP-compatible image–text inference and score functions |
-| `abyss_x/grad_eclip.py` | Gradient-based CLIP token attribution used as the Grad-ECLIP-style map |
-| `abyss_x/attention_rollout.py` | Transformer attention rollout from CLS token to image patches |
-| `abyss_x/shap_explainer.py` | SHAP image-region perturbation explanation |
-| `abyss_x/consensus.py` | Heatmap normalization, overlap, SUIM localization, CTS, and trust flag |
-| `abyss_x/uieb.py` | UIEB raw/reference pairing and preprocessing |
-| `abyss_x/suim.py` | SUIM image/mask matching and RGB mask decoding |
-| `abyss_x/cli.py` | Command-line entry points |
-| `streamlit_app.py` | Interactive prediction, XAI, localization, and CTS dashboard |
+- **SUIM dataset**: Islam, M. J., et al. *Semantic Segmentation of Underwater Imagery: Dataset and Benchmark.* IROS 2020.
+- **Grad-ECLIP**: Zhao, C., et al. *Gradient-based Visual Explanation for Transformer-based CLIP.* ICML 2024.
+- **CLIP**: Radford, A., et al. *Learning Transferable Visual Models From Natural Language Supervision.* ICML 2021.
+- **AquaticCLIP**: Alawode, B., et al. *AquaticCLIP: A Vision-Language Foundation Model for Underwater Scene Analysis.* 2025.
 
-## Scientific reporting rule
+The full reference list is in the [report](docs/ABYSS-X_Report.pdf).
 
-CTS is an **explanation-consistency and localization signal**, not a probability that the prediction is correct. The primary SUIM evaluation reports:
+Faculty guide: Dr. Abdul Gaffar H, VIT Vellore.
 
-- pairwise heatmap IoU and mean agreement;
-- consensus-to-mask localization IoU;
-- deletion or occlusion faithfulness;
-- the percentage of cases flagged `UNTRUSTED`.
+## License
 
-UIEB can still be added later as an optional raw/reference robustness experiment, but it is no longer required for the main ABYSS-X result. The attached proposal presentation describes UIEB together with pixel-level debris masks; that combination is not available from UIEB alone. The implementation therefore uses SUIM for mask-based localization and reserves UIEB for raw/reference stability, which keeps the reported metrics valid.
-
-## Replacing the fallback with AquaticCLIP
-
-Before final experiments, verify the exact public checkpoint and model API from the AquaticCLIP repository. Then implement the `AquaticCLIPBackend` interface in `abyss_x/model.py`. The XAI modules should receive only three things from the backend:
-
-1. the selected image–text score;
-2. the visual-token activations/gradients or attentions;
-3. a callable that scores masked images.
-
-That separation keeps the XAI evaluation independent of the model-loading details.
-
-## References
-
-- Alawode et al. (2025), AquaticCLIP: https://arxiv.org/abs/2502.01785
-- AquaticCLIP repository: https://github.com/BasitAlawode/AquaticCLIP
-- Islam et al. (2020), SUIM: https://arxiv.org/abs/2004.01241
-- SUIM official download page: https://irvlab.cs.umn.edu/resources/suim-dataset
-- SHAP documentation: https://shap.readthedocs.io/
-- Hugging Face Transformers: https://huggingface.co/docs/transformers
-
-The code is an experimental research scaffold. Inspect outputs visually and fix the exact AquaticCLIP adapter before making scientific claims.
+Code is released under the [MIT License](LICENSE). The SUIM dataset is **not** included and keeps its original license and terms.

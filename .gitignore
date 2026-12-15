@@ -1,7 +1,39 @@
-.venv/
+# --- Python ---
 __pycache__/
 *.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+
+# --- macOS ---
 .DS_Store
+
+# --- Editors ---
+.vscode/
+.idea/
+
+# --- Streamlit local secrets ---
+.streamlit/secrets.toml
+
+# --- Datasets (download separately, see data/README.md) ---
+data/*
+!data/README.md
+SUIM/
+*.zip
+
+# --- Model weights / checkpoints ---
+*.hdf5
+*.h5
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# --- Outputs ---
 outputs/
-data/
-.ipynb_checkpoints/
+results/
+*.log
